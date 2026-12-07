@@ -76,6 +76,16 @@ export type ExperienceItem = {
 
 export const experiences: ExperienceItem[] = [
   {
+    company: "SpotNxt",
+    role: "Backend Developer Intern",
+    duration: "Nov 2026 — Present",
+    location: "Remote",
+    description:
+      "Building backend features for SpotNxt, an AI agent for running Meta and Google ad campaigns (Python, FastAPI, PostgreSQL). Built a read-only Zoho Commerce integration: OAuth connect across 5 Zoho regions with encrypted tokens, a Postgres job queue and worker for resumable imports, scheduled syncs and webhooks, and store insights and recommendations on the dashboard, verified end to end on a real store. Built the SpotNxt Slack app: install flow, approval cards with Approve / Dismiss / Undo, daily and weekly digests and team alerts. Added AI generation and launch for 7 Google Ads campaign types (Performance Max, Demand Gen, Display, Video, Shopping, App, Smart), and partner and affiliate registration with an admin review flow. Each feature shipped with Alembic migrations, automated tests and frontend integration guides.",
+    skills: ["Python", "FastAPI", "PostgreSQL", "SQLAlchemy", "Alembic", "OAuth 2.0", "Google Ads API", "Slack API", "Zoho API", "Pytest"],
+    link: "https://spotnxt.com",
+  },
+  {
     company: "Hibiscustech",
     role: "Full Stack Product Engineer",
     duration: "May 2026 — Present",
