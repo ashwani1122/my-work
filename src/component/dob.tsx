@@ -26,8 +26,8 @@ export default function LiveAge() {
   }, []);
 
   return (
-    <div data-intro="live-age" className="font-mono text-black dark:text-white text-sm sm:text-xl">
-      been here for {age.toFixed(9)} years
-    </div>
+    <span className="tabular-nums">
+      on this earth for {age.toFixed(9)} years
+    </span>
   );
 }

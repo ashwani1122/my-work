@@ -2,23 +2,12 @@ import React, { useRef, useState } from "react";
 import emailjs from "@emailjs/browser";
 import { Send, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
 
-const inputClass = `
-  w-full h-11 rounded-none px-4 text-sm font-bold outline-none
-  border-2 border-black bg-[#f4f1ea] text-black placeholder:text-neutral-400 placeholder:font-normal
-  focus:bg-[#ffe600] focus:placeholder:text-black/40
-  dark:border-white dark:bg-black dark:text-white dark:placeholder:text-neutral-600
-  dark:focus:bg-[#ffe600] dark:focus:text-black dark:focus:placeholder:text-black/40
-`.trim();
+const fieldBase =
+  "w-full rounded-none border-0 border-b-2 border-line bg-transparent px-1 text-lg text-ink outline-none transition-colors placeholder:text-ink-soft/50 focus:border-kumkum";
+const inputClass = `${fieldBase} h-12`;
+const textareaClass = `${fieldBase} resize-none py-2`;
 
-const textareaClass = `
-  w-full rounded-none px-4 py-3 text-sm font-bold outline-none resize-none
-  border-2 border-black bg-[#f4f1ea] text-black placeholder:text-neutral-400 placeholder:font-normal
-  focus:bg-[#ffe600] focus:placeholder:text-black/40
-  dark:border-white dark:bg-black dark:text-white dark:placeholder:text-neutral-600
-  dark:focus:bg-[#ffe600] dark:focus:text-black dark:focus:placeholder:text-black/40
-`.trim();
-
-const labelClass = "block text-xs font-bold uppercase tracking-widest mb-2 before:content-['>_'] before:text-[#b8a600] dark:before:text-[#ffe600]";
+const labelClass = "block font-serif text-lg italic text-ink-soft";
 
 export default function ContactForm() {
   const form = useRef<HTMLFormElement | null>(null);
@@ -58,27 +47,25 @@ export default function ContactForm() {
   };
 
   return (
-    <form ref={form} onSubmit={sendEmail} aria-live="polite" className="flex flex-col gap-5">
+    <form ref={form} onSubmit={sendEmail} aria-live="polite" className="flex flex-col gap-7">
       <div>
-        <label data-intro="contact-label-name" className={labelClass}>
-          user_name:
+        <label className={labelClass}>
+          Your name
         </label>
         <input
-          data-intro="contact-input-name"
           type="text"
           name="user_name"
           required
-          placeholder="Ashwani Singh"
+          placeholder="Arjun Sharma"
           className={inputClass}
         />
       </div>
 
       <div>
-        <label data-intro="contact-label-email" className={labelClass}>
-          email_address:
+        <label className={labelClass}>
+          Your email
         </label>
         <input
-          data-intro="contact-input-email"
           type="email"
           name="user_email"
           required
@@ -88,11 +75,10 @@ export default function ContactForm() {
       </div>
 
       <div>
-        <label data-intro="contact-label-message" className={labelClass}>
-          message:
+        <label className={labelClass}>
+          Your message
         </label>
         <textarea
-          data-intro="contact-textarea-message"
           name="user_message"
           required
           rows={5}
@@ -103,33 +89,32 @@ export default function ContactForm() {
 
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <button
-          data-intro="contact-submit"
           type="submit"
           disabled={loading}
-          className="inline-flex items-center gap-2 rounded-none border-2 border-black dark:border-white bg-black dark:bg-white px-5 py-2.5 text-sm font-bold uppercase text-white dark:text-black shadow-[4px_4px_0px_0px_#000] dark:shadow-[4px_4px_0px_0px_#fff] active:translate-x-[4px] active:translate-y-[4px] active:shadow-none hover:bg-[#ffe600] hover:text-black dark:hover:bg-[#ffe600] dark:hover:text-black disabled:opacity-50 disabled:cursor-not-allowed"
+          className="inline-flex items-center gap-2 rounded-full bg-kumkum px-7 py-3 font-semibold text-[#fff6e5] shadow-[0_12px_30px_-12px_var(--kumkum)] transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {loading ? (
             <>
               <Loader2 size={15} className="animate-spin" />
-              SENDING...
+              Sending…
             </>
           ) : (
             <>
               <Send size={15} />
-              SEND_MESSAGE
+              Send message
             </>
           )}
         </button>
 
         <div className="min-h-[20px]">
           {status === "success" && (
-            <div className="flex items-center gap-2 text-xs font-bold uppercase border-2 border-black dark:border-white bg-green-400 text-black px-3 py-1.5">
+            <div className="flex items-center gap-2 text-sm font-semibold text-peacock">
               <CheckCircle2 size={15} />
-              SENT_OK
+              Message sent, thank you!
             </div>
           )}
           {status === "error" && (
-            <div className="flex items-center gap-2 text-xs font-bold uppercase border-2 border-black dark:border-white bg-red-400 text-black px-3 py-1.5">
+            <div className="flex items-center gap-2 text-sm font-semibold text-kumkum">
               <AlertCircle size={15} />
               {errorMessage}
             </div>

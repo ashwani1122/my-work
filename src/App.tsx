@@ -1,4 +1,4 @@
-import Portfolio from './component/moving-border';
+import Portfolio from './component/portfolio';
 
 export default function App() {
   return <Portfolio />;

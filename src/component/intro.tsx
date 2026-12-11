@@ -1,811 +1,106 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { useEffect, useRef, useState } from "react";
+import { Mandala } from "./ornaments";
 
-const AMBIENT_COUNT = 16;
+const DRAW_TIME = 3000; // mandala traces in, "namaste" appears
+const OPEN_TIME = 1100; // doors swing apart
 
-// The drawing pass is intentionally slow: 80% slower than the original
-// timing, then sped up by another 20% (5x -> ~4.17x the original duration).
-const REVEAL_SPEED = 0.24;
-const SLOWDOWN = 1 / REVEAL_SPEED;
-
-const INITIAL_DELAY = 0.35;
-const ENTER_STAGGER = 0.06;
-const GROUP_REVEAL = 0.34 * SLOWDOWN;
-
-// Only draw components that are properly inside the visible window. The bottom
-// HUD covers part of the viewport, so leave a safety band above it instead of
-// starting a reveal behind the overlay. The fixed header is itself a reveal
-// target container, so the top edge stays usable.
-const BOTTOM_SAFE = 64;
-const REVEAL_MARGIN = 48;
-
-// Scroll in whole-viewport steps. The page only moves after everything in the
-// current window has finished drawing, and drawing pauses while it moves.
-// The step stays smaller than the reveal zone so no component is ever skipped.
-const SCROLL_STEP = 0.75;
-const SCROLL_SPEED = 1000;
-const MIN_SCROLL_DURATION = 0.75;
-const MAX_SCROLL_DURATION = 1.4;
-const SETTLE_DELAY = 0.15;
-const COMPLETE_HOLD = 0.8;
-const REWIND_DURATION = 1.1;
-
-const clamp = (value: number, min: number, max: number) =>
-  Math.min(max, Math.max(min, value));
-
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-
-const revealDuration = (rect: DOMRect) =>
-  clamp(0.28 + Math.max(rect.width, rect.height) / 2600, 0.3, 0.65) * SLOWDOWN;
-
-const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
-const easeInOutCubic = (t: number) =>
-  t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-
-type Corner = "tl" | "tr" | "bl" | "br";
-
-// Vibrant palette for the agent cursors, cycled across every agent.
-const CURSOR_COLORS = [
-  "#ff2e88", // hot pink
-  "#00e5ff", // electric cyan
-  "#9dff00", // acid lime
-  "#ff8a00", // vivid orange
-  "#b44cff", // neon violet
-  "#00ffa3", // mint
-  "#ff3b3b", // bright red
-  "#ffe600", // brand yellow
-] as const;
-
-type Accent = (typeof CURSOR_COLORS)[number];
-
-type TargetMeta = {
-  id: string;
-  tag: string;
-  accent: Accent;
-  from: Corner;
-};
-
-type TargetRuntime = TargetMeta & {
-  el: HTMLElement;
-  parent: TargetRuntime | null;
-  children: TargetRuntime[];
-  triggered: boolean;
-  start: number;
-  duration: number;
-  done: boolean;
-  doneAt: number;
-};
-
-const corners: Corner[] = ["tl", "br", "tr", "bl"];
-
-const oppositeCorner = (corner: Corner): Corner => {
-  if (corner === "tl") return "br";
-  if (corner === "br") return "tl";
-  if (corner === "tr") return "bl";
-  return "tr";
-};
-
-const cornerOf = (rect: DOMRect, corner: Corner) => {
-  if (corner === "tl") return { x: rect.left, y: rect.top };
-  if (corner === "tr") return { x: rect.right, y: rect.top };
-  if (corner === "bl") return { x: rect.left, y: rect.bottom };
-  return { x: rect.right, y: rect.bottom };
-};
-
-const launchPoint = (rect: DOMRect, corner: Corner, index: number) => {
-  const anchor = cornerOf(rect, corner);
-  const dx = (index % 2 === 0 ? -1 : 1) * (60 + ((index * 41) % 120));
-  const dy = -40 - ((index * 29) % 90);
-  return {
-    x: clamp(anchor.x + dx, 8, window.innerWidth - 8),
-    y: clamp(anchor.y + dy, 8, window.innerHeight - 8),
-  };
-};
-
-function CursorSvg({
-  accent = "#ffe600",
-  size = 22,
-}: {
-  accent?: Accent;
-  size?: number;
-}) {
-  return (
-    <svg
-      width={size}
-      height={(size * 26) / 22}
-      viewBox="0 0 22 26"
-      fill="none"
-      aria-hidden="true"
-      className="drop-shadow-[2px_2px_0_rgba(0,0,0,0.28)]"
-    >
-      <path
-        d="M2 1.5L20 13.2L11.4 15.1L15.7 23.3L11.8 25.1L7.6 16.6L2 22.2V1.5Z"
-        fill={accent}
-        stroke="#000000"
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-const buildAmbient = (width: number, height: number) => {
-  const w = Math.max(360, width);
-  const h = Math.max(480, height);
-  const paths = [
-    `M ${0.08 * w} ${0.18 * h} C ${0.36 * w} ${0.02 * h}, ${0.82 * w} ${0.04 * h}, ${0.93 * w} ${0.26 * h} C ${1.02 * w} ${0.55 * h}, ${0.78 * w} ${0.9 * h}, ${0.45 * w} ${0.92 * h} C ${0.12 * w} ${0.94 * h}, ${-0.02 * w} ${0.52 * h}, ${0.08 * w} ${0.18 * h} Z`,
-    `M ${0.22 * w} ${0.08 * h} C ${0.55 * w} ${0.16 * h}, ${0.7 * w} ${0.36 * h}, ${0.86 * w} ${0.42 * h} C ${0.98 * w} ${0.72 * h}, ${0.72 * w} ${0.98 * h}, ${0.48 * w} ${0.8 * h} C ${0.24 * w} ${0.62 * h}, ${0.08 * w} ${0.34 * h}, ${0.22 * w} ${0.08 * h} Z`,
-    `M ${0.04 * w} ${0.62 * h} C ${0.24 * w} ${0.4 * h}, ${0.48 * w} ${0.56 * h}, ${0.62 * w} ${0.44 * h} C ${0.82 * w} ${0.28 * h}, ${0.96 * w} ${0.46 * h}, ${0.9 * w} ${0.68 * h} C ${0.84 * w} ${0.9 * h}, ${0.56 * w} ${1.02 * h}, ${0.34 * w} ${0.86 * h} C ${0.14 * w} ${0.72 * h}, ${-0.04 * w} ${0.78 * h}, ${0.04 * w} ${0.62 * h} Z`,
-    `M ${0.5 * w} ${0.12 * h} C ${0.72 * w} ${0.06 * h}, ${0.98 * w} ${0.2 * h}, ${0.94 * w} ${0.44 * h} C ${0.9 * w} ${0.68 * h}, ${0.7 * w} ${0.6 * h}, ${0.58 * w} ${0.48 * h} C ${0.42 * w} ${0.34 * h}, ${0.36 * w} ${0.2 * h}, ${0.5 * w} ${0.12 * h} Z`,
-  ];
-
-  return Array.from({ length: AMBIENT_COUNT }, (_, i) => ({
-    id: `ambient-${i}`,
-    path: paths[i % paths.length],
-    duration: 14 + (i % 6) * 2.2,
-    delay: -((i * 1.61) % 16),
-    opacity: 0.32 + (i % 3) * 0.08,
-    scale: 0.62 + (i % 4) * 0.07,
-    color: CURSOR_COLORS[i % CURSOR_COLORS.length],
-    label:
-      i % 6 === 0
-        ? `${["ui", "ux", "dev", "qa"][i % 4]}_${String(i).padStart(2, "0")}`
-        : "",
-  }));
-};
-
+/**
+ * Opening ceremony: a mandala draws itself in gold on kumkum-red palace
+ * doors, "नमस्ते" appears, then the doors part to reveal the page.
+ */
 export default function IntroSequence({
+  onReveal,
   onComplete,
 }: {
+  onReveal: () => void;
   onComplete: () => void;
 }) {
-  const [metas, setMetas] = useState<TargetMeta[]>([]);
-  const [exiting, setExiting] = useState(false);
-  const [viewport, setViewport] = useState(() => ({
-    w: typeof window === "undefined" ? 1440 : window.innerWidth,
-    h: typeof window === "undefined" ? 900 : window.innerHeight,
-  }));
-
-  const onCompleteRef = useRef(onComplete);
-  onCompleteRef.current = onComplete;
-
-  const finishedRef = useRef(false);
-  const completeRef = useRef(false);
+  const [open, setOpen] = useState(false);
+  const doneRef = useRef(false);
+  const revealRef = useRef(onReveal);
+  const completeRef = useRef(onComplete);
+  revealRef.current = onReveal;
+  completeRef.current = onComplete;
   const skipRef = useRef<HTMLButtonElement | null>(null);
-
-  const statusRef = useRef<HTMLParagraphElement | null>(null);
-  const progressRef = useRef<HTMLSpanElement | null>(null);
-  const percentRef = useRef<HTMLSpanElement | null>(null);
-  const barRef = useRef<HTMLDivElement | null>(null);
-  const scrollFillRef = useRef<HTMLDivElement | null>(null);
-  const scrollPctRef = useRef<HTMLSpanElement | null>(null);
-
-  const cursorRefs = useRef<(HTMLDivElement | null)[]>([]);
-  const slotRefs = useRef<(HTMLDivElement | null)[]>([]);
-
-  const ambient = useMemo(
-    () => buildAmbient(viewport.w, viewport.h),
-    [viewport],
-  );
+  const openRef = useRef<() => void>(() => {});
 
   useEffect(() => {
-    const onResize = () =>
-      setViewport({ w: window.innerWidth, h: window.innerHeight });
-    window.addEventListener("resize", onResize);
-    window.addEventListener("orientationchange", onResize);
-    return () => {
-      window.removeEventListener("resize", onResize);
-      window.removeEventListener("orientationchange", onResize);
-    };
-  }, []);
-
-  const skip = () => {
-    if (finishedRef.current) return;
-    finishedRef.current = true;
-    onCompleteRef.current();
-  };
-
-  useLayoutEffect(() => {
     const html = document.documentElement;
-    const body = document.body;
-    const page = document.querySelector<HTMLElement>("[data-portfolio-page]");
-    const sources = Array.from(
-      document.querySelectorAll<HTMLElement>(
-        "[data-intro], [data-intro-group]",
-      ),
-    );
-    const elements: { el: HTMLElement; id: string }[] = [];
-    const seen = new Set<HTMLElement>();
-
-    // Groups (button rows, social rows, tag rows) expand into one target per
-    // child so every control gets its own agent, slot and draw animation.
-    for (const source of sources) {
-      if (seen.has(source)) continue;
-      if (source.dataset.intro) {
-        elements.push({ el: source, id: source.dataset.intro });
-        seen.add(source);
-        continue;
-      }
-      const group = source.dataset.introGroup || "group";
-      Array.from(source.children).forEach((child, i) => {
-        if (!(child instanceof HTMLElement) || seen.has(child)) return;
-        elements.push({
-          el: child,
-          id: child.dataset.intro || `${group}-${i + 1}`,
-        });
-        seen.add(child);
-      });
-    }
-
-    // Hidden responsive elements (for example the desktop nav on a phone)
-    // should not consume an agent or stall the hero sequence.
-    const targets = elements.filter(({ el }) => {
-      const rect = el.getBoundingClientRect();
-      return rect.width > 0 || rect.height > 0;
-    });
-
-    if (!page || targets.length === 0) {
-      onCompleteRef.current();
-      return;
-    }
-
-    finishedRef.current = false;
-    completeRef.current = false;
-
-    const previousHtmlOverflow = html.style.overflow;
-    const previousBodyOverflow = body.style.overflow;
-    let previousScrollRestoration: ScrollRestoration | null = null;
-    try {
-      previousScrollRestoration = history.scrollRestoration;
-      history.scrollRestoration = "manual";
-    } catch {
-      /* ignore */
-    }
-
-    // Lock scrolling first: programmatic scrolling still works, but the page
-    // cannot be moved by the user while the agents are drawing.
-    html.dataset.introPlaying = "true";
+    const prev = html.style.overflow;
     html.style.overflow = "hidden";
-    body.style.overflow = "hidden";
     window.scrollTo(0, 0);
-
-    const originalClip = new Map<HTMLElement, string>();
-    for (const { el } of targets) {
-      originalClip.set(el, el.style.clipPath);
-      el.style.clipPath = "inset(0 100% 100% 0)";
-    }
-
-    const runtime: TargetRuntime[] = targets.map(({ el, id }, i) => {
-      return {
-        el,
-        id,
-        tag: id.replace(/-/g, "_").toUpperCase(),
-        accent: CURSOR_COLORS[i % CURSOR_COLORS.length],
-        from: corners[i % corners.length],
-        parent: null,
-        children: [],
-        triggered: false,
-        start: Number.POSITIVE_INFINITY,
-        duration: 0,
-        done: false,
-        doneAt: 0,
-      };
-    });
-
-    // Link nested targets to the nearest parent target. A card frame draws
-    // first; the text and buttons inside it wait until the frame is done.
-    const targetByEl = new Map<HTMLElement, TargetRuntime>();
-    for (const target of runtime) targetByEl.set(target.el, target);
-    for (const target of runtime) {
-      let ancestor = target.el.parentElement;
-      while (ancestor && !targetByEl.has(ancestor)) {
-        ancestor = ancestor.parentElement;
-      }
-      const parent = ancestor ? targetByEl.get(ancestor) : null;
-      if (parent) {
-        target.parent = parent;
-        parent.children.push(target);
-      }
-    }
-
-    setMetas(
-      runtime.map((target) => ({
-        id: target.id,
-        tag: target.tag,
-        accent: target.accent,
-        from: target.from,
-      })),
-    );
-
-    const startedAt = performance.now();
-    html.dataset.introStarted = String(startedAt);
-
-    const finish = () => {
-      if (finishedRef.current) return;
-      finishedRef.current = true;
-      onCompleteRef.current();
-    };
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        finish();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-
-    let raf = 0;
-    let phase: "reveal" | "scroll" = "reveal";
-    let phaseStartedAt = INITIAL_DELAY;
-    let scrollFrom = 0;
-    let scrollTo = 0;
-    let scrollPhaseStart = 0;
-    let scrollPhaseDuration = 0;
-    let completeAt = 0;
-    let rewindStarted = false;
-    let rewindAt = 0;
-    let rewindFrom = 0;
-    let lastDone = -1;
-    let lastStatus = "";
-    let lastScrollPct = -1;
-
-    const tick = (now: number) => {
-      const t = (now - startedAt) / 1000;
-      const viewHeight = window.innerHeight;
-      const revealBottom = viewHeight - BOTTOM_SAFE - REVEAL_MARGIN;
-      const inRevealZone = (rect: DOMRect) =>
-        rect.top <= revealBottom && rect.bottom > 0;
-      const maxScroll = Math.max(
-        0,
-        document.documentElement.scrollHeight - viewHeight,
-      );
-
-      // Read every target rect once per frame, before any writes.
-      const frames = runtime.map((target) => ({
-        target,
-        rect: target.el.getBoundingClientRect(),
-      }));
-
-      // Scroll phases move the page in one eased step. No target is allowed
-      // to start drawing until the camera has completely stopped again.
-      if (phase === "scroll") {
-        const p = clamp((t - scrollPhaseStart) / scrollPhaseDuration, 0, 1);
-        window.scrollTo(
-          0,
-          Math.round(lerp(scrollFrom, scrollTo, easeInOutCubic(p))),
-        );
-        if (p >= 1) {
-          phase = "reveal";
-          phaseStartedAt = t + SETTLE_DELAY;
-        }
-      }
-
-      // Draw everything currently inside the window. Roots (section frames)
-      // go first; nested text and controls wait for their parent frame.
-      if (phase === "reveal" && t >= phaseStartedAt && !rewindStarted) {
-        const entering = frames.filter(
-          ({ target, rect }) =>
-            !target.triggered &&
-            (!target.parent || target.parent.done) &&
-            inRevealZone(rect),
-        );
-        entering.sort((a, b) => a.rect.top - b.rect.top);
-        entering.forEach(({ target, rect }, i) => {
-          target.triggered = true;
-          target.start = t + i * ENTER_STAGGER;
-          target.duration =
-            target.children.length > 0 ? GROUP_REVEAL : revealDuration(rect);
-        });
-      }
-
-      // Finish any reveal whose window has elapsed.
-      for (const { target } of frames) {
-        if (
-          target.triggered &&
-          !target.done &&
-          t >= target.start + target.duration
-        ) {
-          target.done = true;
-          target.doneAt = t;
-          target.el.style.clipPath = "none";
-        }
-      }
-
-      // A window is complete only when every target inside it has finished
-      // drawing. Only then may the camera move to the next window.
-      const allDone = runtime.every((target) => target.done);
-      const pendingInView = frames.some(
-        ({ target, rect }) => !target.done && inRevealZone(rect),
-      );
-
-      if (
-        phase === "reveal" &&
-        t >= phaseStartedAt &&
-        !rewindStarted &&
-        !pendingInView
-      ) {
-        if (allDone) {
-          if (!completeRef.current) {
-            completeRef.current = true;
-            completeAt = t;
-          }
-        } else {
-          const currentY = window.scrollY;
-          let nextY = Math.min(
-            maxScroll,
-            currentY + Math.round(viewHeight * SCROLL_STEP),
-          );
-
-          if (nextY <= currentY + 1) {
-            // Safety net: there is nowhere left to scroll, so draw any
-            // remaining off-screen targets instead of stalling forever.
-            for (const target of runtime) {
-              if (!target.triggered) {
-                target.triggered = true;
-                target.start = t;
-                target.duration = revealDuration(
-                  target.el.getBoundingClientRect(),
-                );
-              }
-            }
-          } else {
-            // Skip empty windows so the camera never stops on a screen that
-            // has nothing new to draw.
-            while (nextY < maxScroll) {
-              const hasUnrevealed = frames.some(({ target, rect }) => {
-                if (target.done) return false;
-                const docTop = rect.top + currentY;
-                const docBottom = rect.bottom + currentY;
-                const topInWindow = docTop - nextY;
-                const bottomInWindow = docBottom - nextY;
-                return topInWindow <= revealBottom && bottomInWindow > 0;
-              });
-              if (hasUnrevealed) break;
-              nextY = Math.min(
-                maxScroll,
-                nextY + Math.round(viewHeight * SCROLL_STEP),
-              );
-            }
-
-            phase = "scroll";
-            scrollFrom = currentY;
-            scrollTo = nextY;
-            scrollPhaseStart = t;
-            scrollPhaseDuration = clamp(
-              Math.abs(nextY - currentY) / SCROLL_SPEED,
-              MIN_SCROLL_DURATION,
-              MAX_SCROLL_DURATION,
-            );
-          }
-        }
-      }
-
-      let doneCount = 0;
-      let activeTag = "";
-      let activeStart = -Infinity;
-
-      for (let i = 0; i < frames.length; i++) {
-        const { target, rect } = frames[i];
-        const cursor = cursorRefs.current[i];
-        const slot = slotRefs.current[i];
-        const onScreen = rect.bottom > 0 && rect.top < viewHeight;
-
-        if (target.done) doneCount += 1;
-
-        if (slot) {
-          if (!onScreen || target.done) {
-            slot.style.opacity = "0";
-          } else {
-            slot.style.opacity = target.triggered ? "0.12" : "0.55";
-            slot.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
-            slot.style.width = `${rect.width}px`;
-            slot.style.height = `${rect.height}px`;
-          }
-        }
-
-        if (!target.triggered) {
-          if (cursor) cursor.style.opacity = "0";
-          continue;
-        }
-
-        if (target.done) {
-          const since = t - target.doneAt;
-          const fade = clamp(1 - since / 0.3, 0, 1);
-          const endPoint = cornerOf(rect, oppositeCorner(target.from));
-          if (cursor) {
-            cursor.style.transform = `translate3d(${endPoint.x - 2}px, ${endPoint.y - 1.5}px, 0) scale(${1 - (1 - fade) * 0.18})`;
-            cursor.style.opacity = String(fade);
-          }
-          continue;
-        }
-
-        const anchor = cornerOf(rect, target.from);
-        const opposite = cornerOf(rect, oppositeCorner(target.from));
-        const appearAt = target.start - 0.6;
-
-        let pointerX = anchor.x;
-        let pointerY = anchor.y;
-        let cursorOpacity = 0;
-        let cursorScale = 1;
-
-        if (t >= appearAt) {
-          if (t < target.start) {
-            const p = easeOutCubic(clamp((t - appearAt) / 0.6, 0, 1));
-            const launch = launchPoint(rect, target.from, i);
-            pointerX = lerp(launch.x, anchor.x, p);
-            pointerY = lerp(launch.y, anchor.y, p);
-            cursorOpacity = p;
-            cursorScale = 0.72 + 0.28 * p;
-          } else {
-            const p = easeInOutCubic(
-              clamp((t - target.start) / target.duration, 0, 1),
-            );
-            const wobble = Math.sin(p * Math.PI * 2.2) * (1 - p) * 2;
-            pointerX = clamp(
-              lerp(anchor.x, opposite.x, p) + wobble,
-              rect.left,
-              rect.right,
-            );
-            pointerY = clamp(
-              lerp(anchor.y, opposite.y, p) - wobble,
-              rect.top,
-              rect.bottom,
-            );
-            cursorOpacity = 1;
-            if (target.start > activeStart) {
-              activeStart = target.start;
-              activeTag = target.tag;
-            }
-          }
-        }
-
-        if (t >= target.start) {
-          const left = Math.min(anchor.x, pointerX);
-          const top = Math.min(anchor.y, pointerY);
-          const right = Math.max(anchor.x, pointerX);
-          const bottom = Math.max(anchor.y, pointerY);
-          const topInset = clamp(top - rect.top, 0, rect.height);
-          const leftInset = clamp(left - rect.left, 0, rect.width);
-          const rightInset = clamp(rect.right - right, 0, rect.width);
-          const bottomInset = clamp(rect.bottom - bottom, 0, rect.height);
-          target.el.style.clipPath = `inset(${topInset}px ${rightInset}px ${bottomInset}px ${leftInset}px)`;
-        }
-
-        if (cursor) {
-          cursor.style.transform = `translate3d(${pointerX - 2}px, ${pointerY - 1.5}px, 0) scale(${cursorScale})`;
-          cursor.style.opacity = String(cursorOpacity);
-        }
-      }
-
-      if (
-        completeRef.current &&
-        !rewindStarted &&
-        t >= completeAt + COMPLETE_HOLD
-      ) {
-        rewindStarted = true;
-        rewindAt = t;
-        rewindFrom = window.scrollY;
-        setExiting(true);
-      }
-
-      if (rewindStarted) {
-        const p = clamp((t - rewindAt) / REWIND_DURATION, 0, 1);
-        window.scrollTo(
-          0,
-          Math.round(rewindFrom * (1 - easeInOutCubic(p))),
-        );
-        if (p >= 1) {
-          finish();
-          return;
-        }
-      }
-
-      if (doneCount !== lastDone) {
-        lastDone = doneCount;
-        const total = runtime.length;
-        if (progressRef.current) {
-          progressRef.current.textContent = `PLACED ${String(doneCount).padStart(2, "0")}/${total}`;
-        }
-        if (percentRef.current) {
-          percentRef.current.textContent = `${Math.round((doneCount / total) * 100)}%`;
-        }
-        if (barRef.current) {
-          barRef.current.style.width = `${(doneCount / total) * 100}%`;
-        }
-      }
-
-      const scrollPct =
-        maxScroll > 0 ? clamp(window.scrollY / maxScroll, 0, 1) : 0;
-      if (Math.abs(scrollPct - lastScrollPct) > 0.002) {
-        lastScrollPct = scrollPct;
-        if (scrollFillRef.current) {
-          scrollFillRef.current.style.height = `${scrollPct * 100}%`;
-        }
-        if (scrollPctRef.current) {
-          scrollPctRef.current.textContent = `${Math.round(scrollPct * 100)}%`;
-        }
-      }
-
-      const status = completeRef.current
-        ? "render complete · 0 errors"
-        : activeTag
-          ? `${activeTag.toLowerCase()} is being drawn…`
-          : phase === "scroll"
-            ? "agents scrolling page…"
-            : runtime.some((target) => target.triggered)
-              ? "holding viewport…"
-              : "agents drawing hero…";
-      if (status !== lastStatus && statusRef.current) {
-        lastStatus = status;
-        statusRef.current.textContent = status;
-      }
-
-      raf = requestAnimationFrame(tick);
-    };
-
-    raf = requestAnimationFrame(tick);
     skipRef.current?.focus({ preventScroll: true });
 
+    const timers: number[] = [];
+    const openDoors = () => {
+      if (doneRef.current) return;
+      doneRef.current = true;
+      setOpen(true);
+      revealRef.current();
+      timers.push(window.setTimeout(() => completeRef.current(), OPEN_TIME));
+    };
+    timers.push(window.setTimeout(openDoors, DRAW_TIME));
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") openDoors();
+    };
+    window.addEventListener("keydown", onKey);
+    openRef.current = openDoors;
+
     return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("keydown", onKeyDown);
-      for (const [el, value] of originalClip) {
-        el.style.clipPath = value;
-      }
-      delete html.dataset.introPlaying;
-      delete html.dataset.introStarted;
-      html.style.overflow = previousHtmlOverflow;
-      body.style.overflow = previousBodyOverflow;
-      window.scrollTo(0, 0);
-      try {
-        history.scrollRestoration = previousScrollRestoration ?? "auto";
-      } catch {
-        /* ignore */
-      }
+      timers.forEach(clearTimeout);
+      window.removeEventListener("keydown", onKey);
+      html.style.overflow = prev;
     };
   }, []);
+
+  const skip = () => openRef.current();
+
+  const doorPattern =
+    "radial-gradient(circle at 50% 50%, rgba(244,197,66,0.22) 1.4px, transparent 2px) 0 0/26px 26px, radial-gradient(circle at 50% 50%, rgba(244,197,66,0.12) 1.4px, transparent 2px) 13px 13px/26px 26px, linear-gradient(160deg, #8f1022 0%, #6d0b1a 55%, #4a0711 100%)";
 
   return (
     <div
-      className="pointer-events-none fixed inset-0 z-[200] select-none touch-none overflow-hidden font-mono text-black dark:text-white"
+      className={`fixed inset-0 z-[200] overflow-hidden ${open ? "doors-open pointer-events-none" : ""}`}
       role="dialog"
       aria-modal="true"
-      aria-label="Portfolio render sequence"
+      aria-label="Welcome"
     >
-      {/* Ambient agents drifting across the viewport */}
-      <div className="absolute inset-0">
-        {ambient.map((agent) => (
-          <div
-            key={agent.id}
-            className="intro-drift pointer-events-none absolute left-0 top-0"
-            style={
-              {
-                offsetPath: `path("${agent.path}")`,
-                offsetRotate: "0deg",
-                animationDuration: `${agent.duration}s`,
-                animationDelay: `${agent.delay}s`,
-                opacity: agent.opacity,
-                transform: `scale(${agent.scale})`,
-              } as CSSProperties
-            }
+      <div className="door door-left absolute inset-y-0 left-0 w-1/2 border-r-2 border-[#e0b45a]" style={{ background: doorPattern }}>
+        <div className="absolute inset-y-6 right-4 w-px bg-[#e0b45a]/40" />
+      </div>
+      <div className="door door-right absolute inset-y-0 right-0 w-1/2 border-l-2 border-[#e0b45a]" style={{ background: doorPattern }}>
+        <div className="absolute inset-y-6 left-4 w-px bg-[#e0b45a]/40" />
+      </div>
+
+      <div className="intro-center absolute inset-0 flex flex-col items-center justify-center text-[#f4d58a]">
+        <Mandala draw className="h-[min(70vw,420px)] w-[min(70vw,420px)] text-[#f4c542]" />
+        <div className="absolute flex flex-col items-center">
+          {/* dark halo so the text sits above the gold mandala lines, not among them */}
+          <div className="fade-up pointer-events-none absolute left-1/2 top-1/2 h-[260px] w-[min(92vw,520px)] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(60,4,12,0.92)_0%,rgba(74,7,17,0.75)_45%,transparent_72%)]" style={{ animationDelay: "0.7s" }} />
+          <p
+            className="fade-up relative font-deva text-5xl text-[#fff3d6] sm:text-7xl"
+            style={{ animationDelay: "0.9s", textShadow: "0 2px 18px rgba(40,0,8,0.9)" }}
           >
-            <CursorSvg accent={agent.color} size={16} />
-            {agent.label && (
-              <span className="absolute left-3 top-3 whitespace-nowrap border border-black/25 bg-[#f4f1ea]/80 px-1 py-0.5 text-[7px] font-bold uppercase tracking-wider text-black/60 dark:border-white/25 dark:bg-black/80 dark:text-white/60">
-                {agent.label}
-              </span>
-            )}
-          </div>
-        ))}
+            नमस्ते
+          </p>
+          <p
+            className="fade-up relative mt-4 rounded-full border border-[#e0b45a]/70 bg-[#3c040c]/90 px-5 py-1.5 font-serif text-lg italic tracking-wide text-[#fff3d6] shadow-[0_6px_24px_rgba(30,0,6,0.7)] sm:text-xl"
+            style={{ animationDelay: "1.3s" }}
+          >
+            welcome to the work of Ashwani
+          </p>
+        </div>
       </div>
 
-      {/* Blueprint slots marking where each real component will be drawn */}
-      {metas.map((meta, i) => (
-        <div
-          key={`slot-${meta.id}`}
-          ref={(el) => {
-            slotRefs.current[i] = el;
-          }}
-          className="pointer-events-none absolute left-0 top-0 border border-dashed border-black/50 dark:border-white/50"
-          style={{ opacity: 0, willChange: "transform, opacity" }}
-        >
-          <span className="absolute -left-px -top-px h-1.5 w-1.5 border border-black bg-[#ffe600] dark:border-white" />
-          <span className="absolute -right-px -top-px h-1.5 w-1.5 border border-black bg-[#ffe600] dark:border-white" />
-          <span className="absolute -bottom-px -left-px h-1.5 w-1.5 border border-black bg-[#ffe600] dark:border-white" />
-          <span className="absolute -bottom-px -right-px h-1.5 w-1.5 border border-black bg-[#ffe600] dark:border-white" />
-        </div>
-      ))}
-
-      {/* Agent cursors */}
-      {metas.map((meta, i) => (
-        <div
-          key={`cursor-${meta.id}`}
-          ref={(el) => {
-            cursorRefs.current[i] = el;
-          }}
-          className="pointer-events-none absolute left-0 top-0 z-40 opacity-0"
-          style={{ transform: "translate3d(-100px,-100px,0)" }}
-        >
-          <CursorSvg accent={meta.accent} />
-        </div>
-      ))}
-
-      {/* Scroll rail */}
-      <div className="pointer-events-none absolute right-4 top-1/2 z-40 hidden -translate-y-1/2 flex-col items-center gap-2 sm:flex">
-        <span className="text-[7px] font-bold uppercase tracking-[0.2em] opacity-50">
-          scroll
-        </span>
-        <div className="relative h-[140px] w-[6px] overflow-hidden border border-black bg-white/60 dark:border-white dark:bg-black/60">
-          <div
-            ref={scrollFillRef}
-            className="absolute left-0 top-0 w-full bg-[#ffe600]"
-            style={{ height: "0%" }}
-          />
-        </div>
-        <span
-          ref={scrollPctRef}
-          className="text-[7px] font-bold uppercase tracking-[0.1em] opacity-50"
-        >
-          0%
-        </span>
-      </div>
-
-      {/* Bottom HUD */}
-      <div
-        className={`pointer-events-auto absolute inset-x-0 bottom-0 z-50 border-t-2 border-black bg-[#f4f1ea]/95 backdrop-blur-sm transition-opacity duration-300 dark:border-white dark:bg-black/95 ${
-          exiting ? "opacity-0" : "opacity-100"
-        }`}
+      <button
+        ref={skipRef}
+        type="button"
+        onClick={skip}
+        className="pointer-events-auto absolute bottom-6 right-6 rounded-full border border-[#e0b45a] px-4 py-1.5 font-serif text-sm italic text-[#f4d58a] transition hover:bg-[#e0b45a] hover:text-[#4a0711]"
       >
-        <div className="mx-auto flex max-w-4xl items-center gap-3 px-4 py-2.5 sm:gap-5 sm:px-6">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <span className="h-2 w-2 shrink-0 animate-pulse bg-[#b8a600] dark:bg-[#ffe600]" />
-            <div className="min-w-0">
-              <p
-                ref={statusRef}
-                className="truncate text-[9px] font-bold uppercase tracking-[0.14em] sm:text-[10px]"
-              >
-                initializing render grid…
-              </p>
-              <p className="mt-0.5 hidden text-[7px] uppercase tracking-[0.16em] opacity-45 sm:block">
-                {metas.length} agents · {metas.length + AMBIENT_COUNT} cursors ·
-                stop · draw · scroll
-              </p>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2 text-[9px] font-bold uppercase tracking-[0.14em] sm:text-[10px]">
-            <span ref={progressRef}>PLACED 00/{metas.length}</span>
-            <span
-              ref={percentRef}
-              className="text-[#7c6f00] dark:text-[#ffe600]"
-            >
-              0%
-            </span>
-          </div>
-
-          <div className="hidden h-2 w-[150px] border-2 border-black bg-white sm:block dark:border-white dark:bg-black">
-            <div
-              ref={barRef}
-              className="h-full w-0 bg-[#ffe600] transition-[width] duration-300"
-            />
-          </div>
-
-          <button
-            ref={skipRef}
-            type="button"
-            onClick={skip}
-            className="pointer-events-auto shrink-0 border-2 border-black bg-[#ffe600] px-2.5 py-1.5 text-[8px] font-bold uppercase tracking-[0.12em] text-black shadow-[2px_2px_0_0_#000] transition-transform hover:-translate-y-0.5 active:translate-y-0.5 dark:border-white dark:shadow-[2px_2px_0_0_#fff] sm:px-3 sm:text-[9px]"
-          >
-            skip [esc]
-          </button>
-        </div>
-      </div>
+        enter →
+      </button>
     </div>
   );
 }
